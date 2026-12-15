@@ -1,4 +1,3 @@
-
 const pool = require('../db/pool');
 
 const CAMPOS_PEDIDO = `
@@ -11,6 +10,7 @@ const CAMPOS_PEDIDO = `
   p.entrega,
   p.direccion,
   p.estado,
+  p.codigo_seguimiento,
   p.total,
   p.fecha,
   p.fecha_actualizacion
@@ -80,7 +80,25 @@ async function obtener(id, idUsuario, db = pool) {
             WHERE d.id_pedido = p.id_pedido
           ),
           '[]'::json
-        ) AS items
+        ) AS items,
+        COALESCE(
+          (
+            SELECT json_agg(
+              json_build_object(
+                'id', h.id_historial::text,
+                'estado_anterior', h.estado_anterior,
+                'estado_nuevo', h.estado_nuevo,
+                'fecha', h.fecha,
+                'origen', h.origen,
+                'id_usuario', CASE WHEN $2::bigint IS NULL
+                  THEN h.id_usuario::text ELSE NULL END
+              ) ORDER BY h.id_historial
+            )
+            FROM historial_pedido h
+            WHERE h.id_pedido = p.id_pedido
+          ),
+          '[]'::json
+        ) AS historial
       FROM pedidos p
       WHERE p.id_pedido = $1
         AND (
@@ -222,19 +240,37 @@ async function listarDetalles(cliente, idPedido) {
 }
 
 async function actualizarEstado(cliente, idPedido, estado) {
+  const generarSeguimiento =
+    ['Enviado', 'Entregado'].includes(estado);
+
   const resultado = await cliente.query(
-    `
-      UPDATE pedidos
-      SET
-        estado = $2,
-        fecha_actualizacion = NOW()
-      WHERE id_pedido = $1
-      RETURNING id_pedido
-    `,
-    [idPedido, estado]
+    "UPDATE pedidos " +
+    "SET estado = $2, " +
+    "codigo_seguimiento = CASE " +
+    "WHEN entrega = 'despacho' AND $3::boolean " +
+    "THEN COALESCE(codigo_seguimiento, CONCAT('SV-', id_pedido)) " +
+    "ELSE codigo_seguimiento END, " +
+    "fecha_actualizacion = NOW() " +
+    "WHERE id_pedido = $1 " +
+    "RETURNING id_pedido",
+    [idPedido, estado, generarSeguimiento]
   );
 
   return resultado.rowCount > 0;
+}
+
+// La transacción del servicio incluye este registro y el cambio de stock.
+async function registrarHistorial(
+  cliente, idPedido, anterior, nuevo, idUsuario, origen
+) {
+  await cliente.query(
+    `
+      INSERT INTO historial_pedido (
+        id_pedido, estado_anterior, estado_nuevo, id_usuario, origen
+      ) VALUES ($1, $2, $3, $4, $5)
+    `,
+    [idPedido, anterior, nuevo, idUsuario, origen]
+  );
 }
 
 module.exports = {
@@ -246,5 +282,6 @@ module.exports = {
   modificarStock,
   bloquearPedido,
   listarDetalles,
-  actualizarEstado
+  actualizarEstado,
+  registrarHistorial
 };

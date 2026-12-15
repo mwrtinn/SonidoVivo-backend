@@ -1,4 +1,3 @@
-
 const pool = require('../db/pool');
 const repo = require('../repositories/pedidos.repository');
 
@@ -257,6 +256,15 @@ async function crear(usuario, cuerpo) {
       }
     }
 
+    await repo.registrarHistorial(
+      cliente,
+      idPedido,
+      null,
+      'En preparación',
+      idUsuario,
+      'creacion'
+    );
+
     return repo.obtener(
       idPedido,
       idUsuario,
@@ -292,7 +300,7 @@ function obtenerTransiciones(pedido) {
 }
 
 async function cambiarEstado(id, usuario, cuerpo) {
-  validarUsuario(usuario);
+  const idUsuario = validarUsuario(usuario);
 
   if (!ROLES_ADMINISTRATIVOS.includes(usuario.rol)) {
     throw new PedidoError(
@@ -383,10 +391,23 @@ async function cambiarEstado(id, usuario, cuerpo) {
       }
     }
 
-    await repo.actualizarEstado(
+    const actualizado = await repo.actualizarEstado(
       cliente,
       idPedido,
       nuevoEstado
+    );
+
+    if (!actualizado) {
+      throw new PedidoError(409, 'No se pudo actualizar el pedido.');
+    }
+
+    await repo.registrarHistorial(
+      cliente,
+      idPedido,
+      pedido.estado,
+      nuevoEstado,
+      idUsuario,
+      'cambio'
     );
 
     return repo.obtener(
